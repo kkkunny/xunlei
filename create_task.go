@@ -3,7 +3,6 @@ package xunlei
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -28,27 +27,29 @@ func (cli *Client) CreateTask(ctx context.Context, name string, url string, subF
 		name = resource.GetName()
 	}
 
-	var subFileIndex string
+	var subFileFilterFn func(file *dto.FileResource) bool
 	if len(subFileFilter) == 0 {
-		subFileIndex = fmt.Sprintf("0-%d", resource.GetFileCount()-1)
-	} else {
-		subFileFilterFn := subFileFilter[len(subFileFilter)-1]
-		files := lo.Filter(resource.GetFiles(), func(file *dto.FileResource, _ int) bool {
-			return subFileFilterFn(file)
-		})
-		if len(files) == 0 {
-			return nil, fmt.Errorf("no file will download")
-		} else {
-			fileIndexes := lo.Map(files, func(file *dto.FileResource, _ int) int64 {
-				return file.FileIndex
-			})
-			slices.Sort(fileIndexes)
-			if fileIndexes[len(fileIndexes)-1]-fileIndexes[0] == int64(len(fileIndexes))-1 {
-				subFileIndex = fmt.Sprintf("%d-%d", fileIndexes[0], fileIndexes[len(fileIndexes)-1])
-			} else {
-				subFileIndex = strings.Join(lo.Map(fileIndexes, func(index int64, _ int) string { return strconv.FormatInt(index, 10) }), ",")
-			}
+		subFileFilterFn = func(file *dto.FileResource) bool {
+			return true
 		}
+	} else {
+		subFileFilterFn = subFileFilter[len(subFileFilter)-1]
+	}
+
+	var fileIndexes []int64
+	dto.LoopResource(resource, func(r dto.Resource) bool {
+		file, ok := r.(*dto.FileResource)
+		if !ok {
+			return true
+		}
+		if !subFileFilterFn(file) {
+			return true
+		}
+		fileIndexes = append(fileIndexes, file.FileIndex)
+		return true
+	})
+	if len(fileIndexes) == 0 {
+		return nil, fmt.Errorf("no file will download")
 	}
 
 	var resp *api.CreateTaskResponse
@@ -63,7 +64,7 @@ func (cli *Client) CreateTask(ctx context.Context, name string, url string, subF
 			Param: api.CreateTaskParam{
 				Target:       cli.getSpace(),
 				URL:          url,
-				SubFileIndex: subFileIndex,
+				SubFileIndex: strings.Join(lo.Map(fileIndexes, func(index int64, _ int) string { return strconv.FormatInt(index, 10) }), ","),
 			},
 		})
 		if err != nil && strings.Contains(err.Error(), "402 Payment Required") {
